@@ -1,0 +1,9 @@
+build/
+.gradle/
+local.properties
+*.apk
+*.skill
+shots/
+adhan-free/
+.DS_Store
+__pycache__/

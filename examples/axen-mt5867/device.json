@@ -1,0 +1,32 @@
+{
+  "dock_apps": [
+    "net.mbc.shahidTV",
+    "net.mbc.shahid",
+    "com.google.android.youtube.tv",
+    "com.netflix.mediaclient",
+    "com.amazon.amazonvideo.livingroom"
+  ],
+  "hidden_apps": [
+    "com.android.traceur",
+    "com.mediatek.bootvideo",
+    "com.android.inputmethod.latin",
+    "com.cvte.tv.weather",
+    "com.cvte.tv.launcher.mosaix"
+  ],
+  "live_tv_package": "",
+  "source_panel_service": "com.cvte.tv.globalui/.InputSourceActivity",
+  "stock_home_redirect": "com.cvte.tv.launcher.mosaix",
+  "key_filter": false,
+  "library_apps": [
+    "com.netflix.mediaclient",
+    "com.cvte.tv.setting",
+    "com.android.documentsui"
+  ],
+  "app_labels": [
+    "com.cvte.tv.setting=TV",
+    "com.android.documentsui=Files"
+  ],
+  "app_banners": [
+    "com.cvte.tv.setting=banner_tv"
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "locale": "ar",
+  "clock_format": "12",
+  "show_greeting": false,
+  "wallpaper": true,
+  "wallpaper_rotation_minutes": 10,
+  "wallpaper_order": "sequential",
+  "wallpaper_captions": true,
+  "wallpaper_dim": 15,
+  "wallpaper_moods": {
+    "fajr": [
+      "01.jpg",
+      "02.jpg"
+    ],
+    "day": [
+      "03.jpg"
+    ],
+    "maghrib": [
+      "04.jpg"
+    ],
+    "night": [
+      "05.jpg"
+    ],
+    "morning": [
+      "03.jpg"
+    ],
+    "evening": [
+      "04.jpg"
+    ]
+  },
+  "rows_below_dock": 0,
+  "dock_title": false,
+  "dock_glass": true,
+  "dock_opacity": 40,
+  "ambient_glow": false,
+  "fade_rows": true,
+  "background_color": "#050A08"
+}

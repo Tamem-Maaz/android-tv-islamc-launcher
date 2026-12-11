@@ -1,0 +1,966 @@
+diff --git a/launcher/app/src/main/AndroidManifest.xml b/launcher/app/src/main/AndroidManifest.xml
+index 999aebd..9a40268 100644
+--- a/launcher/app/src/main/AndroidManifest.xml
++++ b/launcher/app/src/main/AndroidManifest.xml
+@@ -29,6 +29,8 @@
+     <queries>
+         <!-- Fire TV: the Appstore advertises only a LAUNCHER activity, so it is added to the grid separately. -->
+         <package android:name="com.amazon.venezia" />
++        <!-- Noor, the prayer-times companion: its panel's provider and its settings screen. -->
++        <package android:name="com.axen.noor" />
+         <!-- The standard settings handlers, so package visibility doesn't hide them and send the pills to a vendor fallback by mistake. -->
+         <intent>
+             <action android:name="android.settings.SETTINGS" />
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java b/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
+index 1c64ee3..398310d 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/MainActivity.java
+@@ -183,6 +183,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     private boolean advancedEffects;
+     private TextView greeting;
+     private View clockBlock;
++    private NoorPanel noorPanel;
+     private View btnInputs;
+     /** config show_inputs_pill: false keeps the Inputs pill hidden even when the TV has inputs. */
+     private boolean showInputsPill = true;
+@@ -808,6 +809,25 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+             });
+         }
+ 
++        // Noor installed: its Islamic panel takes the clock's place, and rides up and fades as the grid scrolls.
++        if (NoorPanel.available(this)) {
++            noorPanel = new NoorPanel(this);
++            View header = findViewById(R.id.leftBlock);
++            ViewGroup block = (ViewGroup) header;
++            for (int k = 0; k < block.getChildCount(); k++) block.getChildAt(k).setAlpha(0f);
++            View content = (View) header.getParent().getParent();
++            root.addView(noorPanel.view(), root.indexOfChild(content), NoorPanel.topParams());
++            View panel = noorPanel.view();
++            grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
++                @Override
++                public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
++                    int shift = rv.canScrollVertically(-1) ? rv.computeVerticalScrollOffset() : 0;
++                    panel.setTranslationY(-shift);
++                    panel.setAlpha(Math.max(0f, 1f - shift / (float) Math.max(1, panel.getHeight() / 2)));
++                }
++            });
++        }
++
+         // Liquid feel: soft springs on the highlight's position.
+         springX = new SpringAnimation(glass, new FloatPropertyCompat<View>("glassContentX") {
+             @Override
+@@ -948,6 +968,20 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+         btnReorder.setOnKeyListener(pillKeys);
+         btnLibraryTop.setOnKeyListener(pillKeys);
+         for (View button : topAppButtons) button.setOnKeyListener(pillKeys);
++        if (noorPanel != null) {
++            // The prayer-times pill, left of Inputs, opens Noor's settings.
++            TextView prayers = new TextView(this, null, 0, R.style.TopButton);
++            prayers.setText(R.string.prayer_times);
++            prayers.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_moon, 0, 0, 0);
++            prayers.setNextFocusDownId(R.id.grid);
++            prayers.setOnClickListener(v -> NoorPanel.openSettings(this));
++            prayers.setOnKeyListener(pillKeys);
++            ViewGroup bar = findViewById(R.id.topButtons);
++            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(42 * density));
++            plp.setMarginStart(Math.round(10 * density));
++            bar.addView(prayers, bar.indexOfChild(btnInputs), plp);
++            topAppButtons.add(prayers);
++        }
+         if (advancedEffects) {
+             List<View> pills = new ArrayList<>(Arrays.asList(btnInputs, btnWifi, btnVpn, btnReorder, btnLibraryTop, btnSettings));
+             pills.addAll(topAppButtons);
+@@ -1125,6 +1159,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     @Override
+     protected void onResume() {
+         super.onResume();
++        if (noorPanel != null) noorPanel.start();
+         resumed = true;
+         inFront = true;
+         // A festival that started or ended while Home was in the background: rebuild with or without it.
+@@ -1342,6 +1377,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
+     @Override
+     protected void onPause() {
+         super.onPause();
++        if (noorPanel != null) noorPanel.stop();
+         resumed = false;
+         inFront = false;
+         // No UP reaches a paused Home, so a vendor-key hold it saw go down would still open its app later.
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/NoorPanel.java b/launcher/app/src/main/java/com/gathin/tvhome/NoorPanel.java
+new file mode 100644
+index 0000000..b909f1b
+--- /dev/null
++++ b/launcher/app/src/main/java/com/gathin/tvhome/NoorPanel.java
+@@ -0,0 +1,325 @@
++package com.gathin.tvhome;
++
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageManager;
++import android.content.res.Resources;
++import android.database.ContentObserver;
++import android.database.Cursor;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.Looper;
++import android.text.TextUtils;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.View;
++import android.view.ViewGroup;
++import android.widget.FrameLayout;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import java.util.HashMap;
++import java.util.Map;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * The Islamic home panel, drawn from the Noor companion app (com.axen.noor): clock, Gregorian and Hijri dates,
++ * weather, the five prayers with the next one marked, the Ramadan countdown and a verse or hadith. Noor does the
++ * work (prayer maths, texts, weather) and publishes it at content://com.axen.noor.state/today; this panel only reads
++ * it once a minute. Nothing here touches the network. Without Noor installed the launcher looks as it always did.
++ * The launcher lays out left to right, so the right-to-left rows below are built mirrored by hand.
++ */
++final class NoorPanel {
++    static final String PKG = "com.axen.noor";
++    private static final Uri URI = Uri.parse("content://com.axen.noor.state/today");
++    private static final String[] KEYS = {"fajr", "dhuhr", "asr", "maghrib", "isha"};
++    private static final String[] NAMES = {"الفجر", "الظهر", "العصر", "المغرب", "العشاء"};
++    private static final String RLM = "\u200F";
++    private static final int GOLD = 0xFFD4AF5A, GREEN = 0xF21F7A4E;
++
++    private final Context ctx;
++    private final float dp;
++    private final Handler main = new Handler(Looper.getMainLooper());
++    private final ExecutorService io = Executors.newSingleThreadExecutor();
++    private final Typeface regular, medium, light, quran;
++    private final LinearLayout view;
++    private TextView clock, ampm, dates, weather, verseKind, verseText, verseRef, ramTitle, ramValue, ramNote;
++    private final TextView[] pName = new TextView[5], pTime = new TextView[5], pSub = new TextView[5];
++    private final LinearLayout[] pCard = new LinearLayout[5];
++    /** fajr, day, maghrib or night, as Noor last reported it; "" before the first read or without Noor. */
++    static volatile String period = "";
++    private final Runnable tick = this::tick;
++    private ContentObserver observer;
++
++    static boolean available(Context c) {
++        try {
++            return c.getPackageManager().resolveContentProvider("com.axen.noor.state", 0) != null;
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    NoorPanel(Context c) {
++        ctx = c;
++        dp = c.getResources().getDisplayMetrics().density;
++        Resources noor = null;
++        try {
++            noor = c.getPackageManager().getResourcesForApplication(PKG);
++        } catch (PackageManager.NameNotFoundException ignored) {
++        }
++        regular = font(noor, "plex_regular");
++        medium = font(noor, "plex_medium");
++        light = font(noor, "plex_light");
++        quran = font(noor, "amiri_quran");
++        view = build();
++    }
++
++    View view() { return view; }
++
++    void start() {
++        if (observer == null) {
++            observer = new ContentObserver(main) {
++                @Override public void onChange(boolean self) { refresh(); }
++            };
++            try { ctx.getContentResolver().registerContentObserver(URI, false, observer); } catch (Exception ignored) { }
++        }
++        tick();
++    }
++
++    void stop() {
++        main.removeCallbacks(tick);
++        if (observer != null) {
++            ctx.getContentResolver().unregisterContentObserver(observer);
++            observer = null;
++        }
++    }
++
++    private void tick() {
++        refresh();
++        main.removeCallbacks(tick);
++        main.postDelayed(tick, 60000 - System.currentTimeMillis() % 60000 + 200);
++    }
++
++    private void refresh() {
++        io.execute(() -> {
++            Map<String, String> s = read();
++            if (!s.isEmpty()) main.post(() -> show(s));
++        });
++    }
++
++    private Map<String, String> read() {
++        Map<String, String> m = new HashMap<>();
++        try (Cursor c = ctx.getContentResolver().query(URI, null, null, null, null)) {
++            while (c != null && c.moveToNext()) m.put(c.getString(0), c.getString(1));
++        } catch (Exception ignored) {
++            // Noor busy, updating or gone: keep what is on screen
++        }
++        return m;
++    }
++
++    private void show(Map<String, String> s) {
++        period = get(s, "period");
++        clock.setText(get(s, "clock"));
++        ampm.setText(get(s, "clock_ampm"));
++        dates.setText(get(s, "weekday") + " " + get(s, "gregorian") + "   ·   " + get(s, "hijri"));
++        String temp = get(s, "weather_temp");
++        if (temp.isEmpty()) weather.setText(get(s, "city"));
++        // RLM first: a line that opens with a digit would otherwise be laid out left to right.
++        else weather.setText(RLM + temp + " " + icon(get(s, "weather_icon")) + " " + get(s, "weather_text") + "   ·   "
++                + get(s, "city") + "   ·   " + get(s, "weather_hilo"));
++        String next = get(s, "next");
++        for (int i = 0; i < 5; i++) {
++            boolean isNext = KEYS[i].equals(next);
++            pTime[i].setText(RLM + get(s, KEYS[i]) + " " + get(s, KEYS[i] + "_ampm"));
++            String sub = i == 0 ? "الشروق " + get(s, "sunrise") + " " + get(s, "sunrise_ampm") : "";
++            if (isNext) sub = get(s, "countdown");
++            pSub[i].setText(sub);
++            pSub[i].setVisibility(sub.isEmpty() ? View.INVISIBLE : View.VISIBLE);
++            pSub[i].setBackground(isNext ? round(0x33FFFFFF, 0, 12) : null);
++            pSub[i].setTextColor(isNext ? 0xFFFFFFFF : 0x99FFFFFF);
++            pCard[i].setBackground(isNext ? round(GREEN, 0x66FFFFFF, 16) : round(0x99101614, 0x22FFFFFF, 16));
++            pName[i].setTextColor(isNext ? 0xFFFFFFFF : 0xB3FFFFFF);
++        }
++        ramTitle.setText(get(s, "ramadan_title"));
++        String v = get(s, "ramadan_value");
++        ramValue.setText(get(s, "ramadan_title").startsWith("باق") ? v + " يوماً" : v);
++        ramNote.setText(get(s, "ramadan_note"));
++        boolean q = "1".equals(get(s, "verse_quran"));
++        verseKind.setText(get(s, "verse_kind"));
++        verseText.setTypeface(q ? quran : regular);
++        verseText.setTextSize(TypedValue.COMPLEX_UNIT_SP, q ? 26 : 22);
++        verseText.setText(get(s, "verse_text"));
++        verseRef.setText(RLM + get(s, "verse_ref"));
++    }
++
++    private static String get(Map<String, String> s, String k) {
++        String v = s.get(k);
++        return v == null ? "" : v;
++    }
++
++    private static String icon(String name) {
++        switch (name) {
++            case "sun": return "☀";
++            case "moon": return "☾";
++            case "cloud": return "☁";
++            case "rain": return "☂";
++            case "snow": return "❄";
++            case "storm": return "ϟ";
++            default: return "";
++        }
++    }
++
++    // ---- layout ----
++
++    private LinearLayout build() {
++        LinearLayout col = new LinearLayout(ctx);
++        col.setOrientation(LinearLayout.VERTICAL);
++        col.setGravity(Gravity.RIGHT);
++        col.setPadding(px(56), px(18), px(56), 0);
++        col.setFocusable(false);
++
++        // Clock: the time with ص/م on its left, then the dates and the weather under it, all on the right.
++        LinearLayout clockRow = new LinearLayout(ctx);
++        clockRow.setOrientation(LinearLayout.HORIZONTAL);
++        clockRow.setGravity(Gravity.BOTTOM | Gravity.RIGHT);
++        ampm = text(20, 0xCCFFFFFF, medium);
++        ampm.setPadding(0, 0, px(10), px(10));
++        clock = text(62, 0xFFFFFFFF, light);
++        clock.setIncludeFontPadding(false);
++        clockRow.addView(ampm);
++        clockRow.addView(clock);
++        col.addView(clockRow, right());
++        dates = text(20, 0xE6FFFFFF, regular);
++        col.addView(dates, right());
++        weather = text(18, 0xB3FFFFFF, regular);
++        LinearLayout.LayoutParams wl = right();
++        wl.topMargin = px(2);
++        col.addView(weather, wl);
++
++        // The five prayers, Fajr on the right.
++        LinearLayout prayers = new LinearLayout(ctx);
++        prayers.setOrientation(LinearLayout.HORIZONTAL);
++        LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(-1, -2);
++        pl.topMargin = px(14);
++        col.addView(prayers, pl);
++        for (int k = 4; k >= 0; k--) {
++            LinearLayout card = new LinearLayout(ctx);
++            card.setOrientation(LinearLayout.VERTICAL);
++            card.setGravity(Gravity.RIGHT);
++            card.setPadding(px(16), px(10), px(16), px(10));
++            pName[k] = text(18, 0xB3FFFFFF, medium);
++            pTime[k] = text(31, 0xFFFFFFFF, light);
++            pSub[k] = text(14, 0x99FFFFFF, regular);
++            pSub[k].setPadding(px(8), px(1), px(8), px(2));
++            pName[k].setText(NAMES[k]);
++            card.addView(pName[k], right());
++            card.addView(pTime[k], right());
++            card.addView(pSub[k], right());
++            pCard[k] = card;
++            LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, -2, 1f);
++            if (k != 4) cl.leftMargin = px(12);
++            prayers.addView(card, cl);
++        }
++
++        // Ramadan on the left, the verse or hadith on the right.
++        LinearLayout cards = new LinearLayout(ctx);
++        cards.setOrientation(LinearLayout.HORIZONTAL);
++        LinearLayout.LayoutParams cr = new LinearLayout.LayoutParams(-1, px(170));
++        cr.topMargin = px(12);
++        col.addView(cards, cr);
++
++        LinearLayout ram = card();
++        ram.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
++        ramTitle = text(17, GOLD, medium);
++        ramValue = text(34, 0xFFFFFFFF, light);
++        ramNote = text(14, 0x99FFFFFF, regular);
++        ramNote.setSingleLine(false);
++        ramNote.setMaxLines(2);
++        ram.addView(ramTitle, right());
++        ram.addView(ramValue, right());
++        ram.addView(ramNote, right());
++        cards.addView(ram, new LinearLayout.LayoutParams(0, -1, 1f));
++
++        LinearLayout verse = card();
++        verseKind = text(17, GOLD, medium);
++        verseKind.setCompoundDrawablePadding(px(8));
++        verseText = text(23, 0xFFF3E7C9, quran);
++        verseText.setSingleLine(false);
++        verseText.setMaxLines(2);
++        verseText.setEllipsize(TextUtils.TruncateAt.END);
++        verseText.setLineSpacing(0, 1.05f);
++        verseRef = text(14, 0x99FFFFFF, regular);
++        verse.addView(verseKind, right());
++        LinearLayout.LayoutParams vt = new LinearLayout.LayoutParams(-1, 0, 1f);
++        verse.addView(verseText, vt);
++        verse.addView(verseRef, right());
++        LinearLayout.LayoutParams vl = new LinearLayout.LayoutParams(0, -1, 2.6f);
++        vl.leftMargin = px(12);
++        cards.addView(verse, vl);
++        return col;
++    }
++
++    private LinearLayout card() {
++        LinearLayout c = new LinearLayout(ctx);
++        c.setOrientation(LinearLayout.VERTICAL);
++        c.setGravity(Gravity.RIGHT);
++        c.setPadding(px(20), px(12), px(20), px(12));
++        c.setBackground(round(0x99101614, 0x22FFFFFF, 16));
++        return c;
++    }
++
++    private TextView text(float sp, int color, Typeface tf) {
++        TextView t = new TextView(ctx);
++        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
++        t.setTextColor(color);
++        t.setTypeface(tf);
++        t.setGravity(Gravity.RIGHT);
++        t.setSingleLine(true);
++        t.setEllipsize(TextUtils.TruncateAt.END);
++        t.setShadowLayer(4 * dp, 0, dp, 0x80000000);
++        t.setFocusable(false);
++        return t;
++    }
++
++    private static LinearLayout.LayoutParams right() {
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        lp.gravity = Gravity.RIGHT;
++        return lp;
++    }
++
++    private GradientDrawable round(int fill, int stroke, int radiusDp) {
++        GradientDrawable g = new GradientDrawable();
++        g.setColor(fill);
++        g.setCornerRadius(radiusDp * dp);
++        if (stroke != 0) g.setStroke(Math.max(1, Math.round(dp)), stroke);
++        return g;
++    }
++
++    private int px(float v) { return Math.round(v * dp); }
++
++    private static Typeface font(Resources noor, String name) {
++        try {
++            int id = noor == null ? 0 : noor.getIdentifier(name, "font", PKG);
++            if (id != 0) return noor.getFont(id);
++        } catch (Exception ignored) {
++        }
++        return Typeface.DEFAULT;
++    }
++
++    /** Opens Noor's settings (prayer times, alerts, adhan). */
++    static boolean openSettings(Context c) {
++        try {
++            c.startActivity(new Intent("com.axen.noor.SETTINGS").setPackage(PKG).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
++            return true;
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    static FrameLayout.LayoutParams topParams() {
++        return new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
++    }
++}
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/WallpaperMood.java b/launcher/app/src/main/java/com/gathin/tvhome/WallpaperMood.java
+index a6f6979..244f933 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/WallpaperMood.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/WallpaperMood.java
+@@ -16,7 +16,8 @@ import java.util.Set;
+  */
+ final class WallpaperMood {
+     static final String MORNING = "morning", EVENING = "evening", NIGHT = "night";
+-    static final String[] ALL = {MORNING, EVENING, NIGHT};
++    /** fajr, day and maghrib (with night) are the Noor prayer periods: see {@link NoorPanel#period}. */
++    static final String[] ALL = {MORNING, EVENING, NIGHT, "fajr", "day", "maghrib"};
+     /** Sunrise and sunset in minutes of the day, without a place (or where the sun does not rise or set that day). */
+     static final int DEFAULT_SUNRISE = 7 * 60, DEFAULT_SUNSET = 18 * 60 + 30;
+     private static final int NOON = 12 * 60;
+diff --git a/launcher/app/src/main/java/com/gathin/tvhome/WallpaperPlayer.java b/launcher/app/src/main/java/com/gathin/tvhome/WallpaperPlayer.java
+index 1d52a51..8a393e4 100644
+--- a/launcher/app/src/main/java/com/gathin/tvhome/WallpaperPlayer.java
++++ b/launcher/app/src/main/java/com/gathin/tvhome/WallpaperPlayer.java
+@@ -153,6 +153,9 @@ final class WallpaperPlayer {
+     /** The pictures the rotation picks from now: wallpaper_moods' group for the time of day, or the whole collection. */
+     private List<File> playable() {
+         if (moods.isEmpty()) return files;
++        // With Noor installed the pictures follow the prayers: dawn from Fajr, day, sunset round Maghrib, night after Isha.
++        String prayer = NoorPanel.period;
++        if (!prayer.isEmpty() && moods.containsKey(prayer)) return WallpaperMood.select(files, moods, prayer);
+         LocalDateTime now = LocalDateTime.now();
+         if (!now.toLocalDate().equals(sunDay)) {
+             sunDay = now.toLocalDate();
+@@ -235,6 +238,14 @@ final class WallpaperPlayer {
+                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+         params.topMargin = Math.round(137 * dp) - pad;
+         params.setMarginEnd(Math.round(62 * dp) - pad);
++        if (NoorPanel.available(context)) {
++            // Noor's panel fills the right side: the photo credit goes small in the top-left corner, above the pills.
++            text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
++            text.setTextColor(0xB3FFFFFF);
++            params.gravity = Gravity.TOP | Gravity.LEFT;
++            params.topMargin = Math.round(2 * dp) - pad;
++            params.leftMargin = Math.round(60 * dp) - pad;
++        }
+         // In a holder of its own, so scrolling can fade it (scrolledAway) without fighting the picture-change fade.
+         FrameLayout holder = new FrameLayout(context);
+         holder.addView(text, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+diff --git a/launcher/app/src/main/res/drawable/ic_moon.xml b/launcher/app/src/main/res/drawable/ic_moon.xml
+new file mode 100644
+index 0000000..042c966
+--- /dev/null
++++ b/launcher/app/src/main/res/drawable/ic_moon.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="22dp" android:height="22dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:fillColor="#FFFFFFFF"
++        android:pathData="M12.3,2.05A10,10 0,1 0,21.95 11.7A7.5,7.5 0,0 1,12.3 2.05z" />
++</vector>
+diff --git a/launcher/app/src/main/res/layout-ar/activity_main.xml b/launcher/app/src/main/res/layout-ar/activity_main.xml
+new file mode 100644
+index 0000000..52e4f67
+--- /dev/null
++++ b/launcher/app/src/main/res/layout-ar/activity_main.xml
+@@ -0,0 +1,450 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- Arabic (copied from layout-iw) header positioning. Other languages use layout/activity_main.xml. -->
++<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
++    android:id="@+id/root"
++    android:layout_width="match_parent"
++    android:layout_height="match_parent"
++    android:background="#FF000000">
++
++    <!-- Time-of-day backdrop, drawn once a minute (config.xml sky_intensity; 0 keeps it hidden).
++         Keep in step with layout/activity_main.xml: every view there must exist here too. -->
++    <com.gathin.tvhome.SkyView
++        android:id="@+id/sky"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:importantForAccessibility="no" />
++
++    <!-- Cinematic top shelf (cinematic_home): the focused dock app's artwork, a few pixels across and
++         stretched over the screen, which softens it like a blur without the cost of one. Hidden otherwise. -->
++    <ImageView
++        android:id="@+id/heroArt"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:scaleType="fitXY"
++        android:alpha="0"
++        android:visibility="gone"
++        android:importantForAccessibility="no" />
++
++    <!-- Ambient glow in the colour of the focused dock app. -->
++    <View
++        android:id="@+id/ambient"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:alpha="0" />
++
++    <!-- Race-weekend panel (a theme's race_calendar, see RaceWeekend), mirrored: under the clock on the right. -->
++    <LinearLayout
++        android:id="@+id/racePanel"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        android:layout_gravity="top|right"
++        android:layout_marginEnd="60dp"
++        android:layout_marginTop="158dp"
++        android:gravity="right"
++        android:orientation="vertical"
++        android:focusable="false"
++        android:importantForAccessibility="no"
++        android:visibility="gone">
++
++        <LinearLayout
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:orientation="horizontal"
++            android:gravity="center_vertical">
++
++            <LinearLayout
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:gravity="right"
++                android:orientation="vertical">
++
++                <TextView
++                    android:id="@+id/raceKicker"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:singleLine="true"
++                    android:textColor="#B3FFFFFF"
++                    android:textSize="12sp"
++                    android:fontFamily="@string/font_medium"
++                    android:letterSpacing="0.22"
++                    android:textAllCaps="true" />
++
++                <!-- game_day: when the game starts, under its top line; the bar grows to cover both. -->
++                <TextView
++                    android:id="@+id/raceWhen"
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_marginTop="4dp"
++                    android:singleLine="true"
++                    android:textColor="#99FFFFFF"
++                    android:textSize="12sp"
++                    android:fontFamily="@string/font_medium"
++                    android:letterSpacing="0.12"
++                    android:visibility="gone" />
++            </LinearLayout>
++
++            <View
++                android:layout_width="3dp"
++                android:layout_height="13dp"
++                android:layout_marginStart="10dp"
++                android:id="@+id/raceBar"
++                android:background="@drawable/race_bar" />
++        </LinearLayout>
++
++        <TextView
++            android:id="@+id/raceHeadline"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="8dp"
++            android:singleLine="true"
++            android:textColor="#FFFFFFFF"
++            android:textSize="34sp"
++            android:fontFamily="@string/font_light"
++            android:letterSpacing="-0.01"
++            android:includeFontPadding="false" />
++
++        <TextView
++            android:id="@+id/raceSessions"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:singleLine="true"
++            android:textColor="#99FFFFFF"
++            android:textSize="12sp"
++            android:fontFamily="@string/font_medium"
++            android:letterSpacing="0.12" />
++
++        <!-- game_day: one dot per turn when the panel rotates between games (and the F1 weekend). -->
++        <LinearLayout
++            android:id="@+id/racePager"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="12dp"
++            android:orientation="horizontal"
++            android:visibility="gone" />
++    </LinearLayout>
++
++    <!-- Cinematic top shelf: darkens the edge behind the shelf and the lower half, so the text and the
++         dock stay readable over the artwork. -->
++    <View
++        android:id="@+id/heroScrim"
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:visibility="gone"
++        android:importantForAccessibility="no" />
++
++    <!-- Top shelf: the focused dock app's name, positioned above the dock in code. -->
++    <LinearLayout
++        android:id="@+id/hero"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        android:layout_marginEnd="68dp"
++        android:layout_gravity="right"
++        android:gravity="right"
++        android:orientation="vertical"
++        android:alpha="0">
++
++        <TextView
++            android:id="@+id/heroName"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="right"
++            android:gravity="right"
++            android:textColor="#FFFFFFFF"
++            android:textSize="48sp"
++            android:fontFamily="@string/font_light"
++            android:letterSpacing="-0.02"
++            android:includeFontPadding="false"
++            android:singleLine="true" />
++
++        <!-- Cinematic shelf only: when the app was last opened, and the dock position dots. -->
++        <TextView
++            android:id="@+id/heroMeta"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="right"
++            android:layout_marginEnd="4dp"
++            android:layout_marginTop="12dp"
++            android:singleLine="true"
++            android:textColor="#B3FFFFFF"
++            android:textSize="15sp"
++            android:fontFamily="@string/font_light"
++            android:visibility="gone" />
++
++        <LinearLayout
++            android:id="@+id/heroDots"
++            android:layout_width="wrap_content"
++            android:layout_height="6dp"
++            android:layout_gravity="right"
++            android:layout_marginEnd="4dp"
++            android:layout_marginTop="16dp"
++            android:orientation="horizontal"
++            android:visibility="gone" />
++    </LinearLayout>
++
++    <LinearLayout
++        android:layout_width="match_parent"
++        android:layout_height="match_parent"
++        android:orientation="vertical"
++        android:paddingStart="56dp"
++        android:paddingEnd="56dp"
++        android:paddingTop="26dp"
++        android:clipChildren="false"
++        android:clipToPadding="false">
++
++        <!-- No clipping down to the pills: with advanced effects a focused pill scales up past its row. -->
++        <RelativeLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:clipChildren="false"
++            android:clipToPadding="false">
++
++            <LinearLayout
++                android:id="@+id/leftBlock"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:layout_alignParentEnd="true"
++                android:layout_toEndOf="@+id/topButtons"
++                android:layout_marginStart="16dp"
++                android:orientation="horizontal"
++                android:gravity="right|bottom">
++
++                <LinearLayout
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:layout_gravity="bottom"
++                    android:layout_marginBottom="9dp"
++                    android:orientation="vertical">
++
++                    <!-- Shamsi date ("27 Mehr 1405"), shown when shamsi_date is on. -->
++                    <TextView
++                        android:id="@+id/shamsiDate"
++                        android:gravity="right"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:singleLine="true"
++                        android:ellipsize="end"
++                        android:textColor="#E6FFFFFF"
++                        android:textSize="17sp"
++                        android:fontFamily="@string/font_regular"
++                        android:letterSpacing="0.02"
++                        android:includeFontPadding="false"
++                        android:visibility="gone" />
++
++                    <TextClock
++                        android:id="@+id/date"
++                        android:gravity="right"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:singleLine="true"
++                        android:ellipsize="end"
++                        android:format12Hour="@string/date_format"
++                        android:format24Hour="@string/date_format"
++                        android:textColor="#A6FFFFFF"
++                        android:textSize="14sp"
++                        android:fontFamily="@string/font_regular"
++                        android:letterSpacing="0.14"
++                        android:textAllCaps="true" />
++
++                        <!-- Lunar date ("Lunar 13/9 · Year of the Horse"), shown when lunar_date is on. -->
++                        <TextView
++                            android:id="@+id/lunarDate"
++                            android:gravity="right"
++                            android:layout_width="match_parent"
++                            android:layout_height="wrap_content"
++                            android:layout_marginTop="4dp"
++                            android:singleLine="true"
++                            android:ellipsize="end"
++                            android:textColor="#80FFFFFF"
++                            android:textSize="14sp"
++                            android:fontFamily="@string/font_regular"
++                            android:letterSpacing="0.14"
++                            android:textAllCaps="true"
++                            android:visibility="gone" />
++                </LinearLayout>
++
++                <View
++                    android:id="@+id/clockDivider"
++                    android:layout_width="1dp"
++                    android:layout_height="26dp"
++                    android:layout_gravity="bottom"
++                    android:layout_marginStart="16dp"
++                    android:layout_marginEnd="16dp"
++                    android:layout_marginBottom="8dp"
++                    android:background="#33FFFFFF" />
++
++                <LinearLayout
++                    android:layout_width="wrap_content"
++                    android:layout_height="wrap_content"
++                    android:orientation="vertical">
++                    <TextView
++                        android:id="@+id/greeting"
++                        android:gravity="center_horizontal"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:maxLines="1"
++                        android:autoSizeTextType="uniform"
++                        android:autoSizeMinTextSize="9sp"
++                        android:autoSizeMaxTextSize="12sp"
++                        android:autoSizeStepGranularity="1sp"
++                        android:ellipsize="end"
++                        android:textColor="#8CFFFFFF"
++                        android:textSize="12sp"
++                        android:fontFamily="@string/font_medium"
++                        android:letterSpacing="0"
++                        android:textAllCaps="true" />
++
++                    <LinearLayout
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:orientation="horizontal"
++                        android:baselineAligned="true">
++                        <TextClock
++                            android:id="@+id/ampm"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginEnd="6dp"
++                            android:singleLine="true"
++                            android:textDirection="rtl"
++                            android:layout_gravity="bottom"
++                            android:layout_marginBottom="8dp"
++                            android:format12Hour="a"
++                            android:format24Hour=""
++                            android:textColor="#B3FFFFFF"
++                            android:textSize="15sp"
++                            android:fontFamily="@string/font_medium"
++                            android:letterSpacing="0"
++                            android:ellipsize="none"
++                            android:textAllCaps="true" />
++
++                        <TextClock
++                            android:id="@+id/clock"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginEnd="6dp"
++                            android:format12Hour="h:mm"
++                            android:format24Hour="HH:mm"
++                            android:textColor="#FFFFFFFF"
++                            android:textSize="52sp"
++                            android:fontFamily="@string/font_light"
++                            android:letterSpacing="-0.04"
++                            android:fontFeatureSettings="tnum"
++                            android:includeFontPadding="false" />
++                    </LinearLayout>
++
++                </LinearLayout>
++            </LinearLayout>
++
++            <!-- Shown only when show_stats is on. Outside leftBlock, so the top buttons stay level with the clock
++                 row; gone, it takes no space. -->
++            <TextView
++                android:id="@+id/stats"
++                android:layout_width="wrap_content"
++                android:layout_below="@id/leftBlock"
++                android:layout_alignStart="@id/leftBlock"
++                android:layout_alignEnd="@id/leftBlock"
++                android:gravity="right"
++                android:textDirection="rtl"
++                android:layout_marginEnd="6dp"
++                android:layout_height="wrap_content"
++                android:layout_marginTop="2dp"
++                android:singleLine="true"
++                android:ellipsize="end"
++                android:textColor="#D9FFFFFF"
++                android:textSize="14sp"
++                android:fontFamily="@string/font_medium"
++                android:letterSpacing="0.04"
++                android:focusable="false"
++                android:visibility="gone" />
++
++            <LinearLayout
++                android:id="@+id/topButtons"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:layout_alignParentStart="true"
++                android:layout_alignBottom="@id/leftBlock"
++                android:layout_marginBottom="6dp"
++                android:clipChildren="false"
++                android:clipToPadding="false"
++                android:orientation="horizontal">
++
++                <TextView
++                    android:id="@+id/btnSettings"
++                    style="@style/TopButton"
++                    android:text="@string/settings"
++                    android:drawableStart="@drawable/ic_settings"
++                    android:nextFocusDown="@+id/grid" />
++
++                <TextView
++                    android:id="@+id/btnLibraryTop"
++                    style="@style/TopButtonIcon"
++                    android:visibility="gone"
++                    android:contentDescription="@string/app_library"
++                    android:drawableStart="@drawable/ic_apps"
++                    android:nextFocusDown="@+id/grid" />
++
++                <TextView
++                    android:id="@+id/btnReorder"
++                    style="@style/TopButtonIcon"
++                    android:contentDescription="@string/reorder"
++                    android:drawableStart="@drawable/ic_swap_vert"
++                    android:nextFocusDown="@+id/grid" />
++
++                <TextView
++                    android:id="@+id/btnVpn"
++                    style="@style/TopButton"
++                    android:visibility="gone"
++                    android:singleLine="true"
++                    android:text="@string/vpn"
++                    android:nextFocusDown="@+id/grid" />
++
++                <TextView
++                    android:id="@+id/btnWifi"
++                    style="@style/TopButton"
++                    android:maxWidth="180dp"
++                    android:singleLine="true"
++                    android:ellipsize="end"
++                    android:text="@string/wifi"
++                    android:drawableStart="@drawable/ic_wifi"
++                    android:nextFocusDown="@+id/grid" />
++
++                <TextView
++                    android:id="@+id/btnInputs"
++                    style="@style/TopButton"
++                    android:text="@string/inputs"
++                    android:drawableStart="@drawable/ic_input"
++                    android:nextFocusDown="@+id/grid" />
++            </LinearLayout>
++        </RelativeLayout>
++
++        <!-- The wrapper clips at the grid's edge; the grid itself must not clip so scaled tiles can overflow their cells. -->
++        <FrameLayout
++            android:layout_width="match_parent"
++            android:layout_height="0dp"
++            android:layout_weight="1"
++            android:layout_marginTop="10dp">
++
++            <androidx.recyclerview.widget.RecyclerView
++                android:id="@+id/grid"
++                android:layout_width="match_parent"
++                android:layout_height="match_parent"
++                android:paddingTop="10dp"
++                android:paddingBottom="40dp"
++                android:paddingStart="10dp"
++                android:paddingEnd="10dp"
++                android:clipToPadding="false"
++                android:clipChildren="false"
++                android:overScrollMode="never"
++                android:scrollbars="none"
++                android:descendantFocusability="afterDescendants" />
++        </FrameLayout>
++    </LinearLayout>
++
++    <!-- The single floating glass highlight that springs between tiles. -->
++    <com.gathin.tvhome.GlassView
++        android:id="@+id/glass"
++        android:layout_width="10dp"
++        android:layout_height="10dp"
++        android:alpha="0"
++        android:importantForAccessibility="no" />
++</FrameLayout>
+diff --git a/launcher/app/src/main/res/values-ar/bools.xml b/launcher/app/src/main/res/values-ar/bools.xml
+new file mode 100644
+index 0000000..dbecde1
+--- /dev/null
++++ b/launcher/app/src/main/res/values-ar/bools.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <bool name="rtl_app_grid">true</bool>
++    <bool name="rtl_menu_bar">true</bool>
++</resources>
+diff --git a/launcher/app/src/main/res/values-ar/strings.xml b/launcher/app/src/main/res/values-ar/strings.xml
+index 1a8df53..bacdae1 100644
+--- a/launcher/app/src/main/res/values-ar/strings.xml
++++ b/launcher/app/src/main/res/values-ar/strings.xml
+@@ -2,6 +2,7 @@
+ <resources>
+     <string name="app_name">الرئيسية</string>
+     <string name="inputs">المدخلات</string>
++    <string name="prayer_times">مواقيت الصلاة</string>
+     <string name="wifi">واي فاي</string>
+     <string name="settings">الإعدادات</string>
+     <string name="choose_input">المدخلات</string>
+diff --git a/launcher/app/src/main/res/values/strings.xml b/launcher/app/src/main/res/values/strings.xml
+index 2b2b53e..88699c4 100644
+--- a/launcher/app/src/main/res/values/strings.xml
++++ b/launcher/app/src/main/res/values/strings.xml
+@@ -2,6 +2,7 @@
+ <resources>
+     <string name="app_name">Home</string>
+     <string name="inputs">Inputs</string>
++    <string name="prayer_times">Prayer times</string>
+     <string name="wifi">Wi-Fi</string>
+     <string name="settings">Settings</string>
+     <string name="choose_input">Inputs</string>

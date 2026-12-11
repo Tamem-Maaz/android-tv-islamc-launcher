@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A string of prayer beads round a crescent: the adhkar tile. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
+    <path android:fillColor="#123A2B" android:pathData="M0,0h320v180h-320z" />
+    <path android:fillColor="#D4AF5A"
+        android:pathData="M160,36a4.5,4.5 0,1 0,0.01 0z M181,41a4.5,4.5 0,1 0,0.01 0z M198,54a4.5,4.5 0,1 0,0.01 0z M206,74a4.5,4.5 0,1 0,0.01 0z M204,96a4.5,4.5 0,1 0,0.01 0z M193,115a4.5,4.5 0,1 0,0.01 0z M175,127a4.5,4.5 0,1 0,0.01 0z M145,127a4.5,4.5 0,1 0,0.01 0z M127,115a4.5,4.5 0,1 0,0.01 0z M116,96a4.5,4.5 0,1 0,0.01 0z M114,74a4.5,4.5 0,1 0,0.01 0z M122,54a4.5,4.5 0,1 0,0.01 0z M139,41a4.5,4.5 0,1 0,0.01 0z" />
+    <path android:fillColor="#D4AF5A" android:pathData="M155,131h10l3,22h-16z" />
+    <path android:fillColor="#F3E7C9" android:pathData="M168,68a18,18 0,1 0,0 30a14,14 0,1 1,0 -30z" />
+</vector>

@@ -1,0 +1,17 @@
+# AXEN smart TV (CVTE board, MediaTek mt5867, product mt5867_eu), Android 11 (SDK 30), userdebug.
+# Batch 1. Undo: TV_HOST=<tv ip> tools/restore.sh work/axen-batch1.txt
+# Kept on purpose: stock launcher mosaix (CVTE rule), com.cvte.tv.api.impl, com.mediatek.tv*, com.cvte.tv.setting,
+# com.cvte.tv.globalui, com.cvte.settings, keyboard, app stores (owner uses them), com.atmaca.atmacaota (updates),
+# all factory packages (never launched, never disabled).
+
+# Manufacturer content and ads
+com.cvte.tv.pictorial             # screensaver with ads
+com.cvte.tv.steward               # "TV Assistant" cleaner
+fusion.android.tv.demo            # store demo loop
+
+# Google extras
+com.google.android.feedback
+
+# Casting, not used by the owner
+com.creative.fastscreen.tv        # FastScreen "Cast" tile, ad activity + analytics
+com.mediatek.androidbox           # Miracast receiver

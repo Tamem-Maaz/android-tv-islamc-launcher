@@ -1,0 +1,2 @@
+# AXEN smart TV (CVTE, MediaTek mt5867), Android 11. Batch 2. Undo: TV_HOST=<tv ip> tools/restore.sh work/axen-batch2.txt
+com.seraphic.openinet.cvte        # Seraphic web engine / browser (beIN Connect web tile), owner does not use it
